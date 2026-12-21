@@ -7,14 +7,31 @@ id_strategy = uuid
 
 [Organization]
 load_file = Organization.xlsx
+load_mode = upsert
 
 [GFI]
 load_file = GFI.xlsx
-load_dir = input_dir
-document_match_strategy = filename_id
+load_mode = upsert
 
-[Project]
-load_file = Project.xlsx
+[Dashboard.Organization.Hierarchy]
+type = Hierarchy
+title = Organizational Hierarchy
+parent_field = organization_parent_organization
+id_field = Organization_ID
+label_field = organization_name
+layout = Tree
+orientation = TopDown
+expand_level = 2
+allow_expand_collapse = true
+show_root = true
+show_node_count = true
+show_search = true
+show_tooltip = true
+tooltip_fields = organization_name, organization_type, organization_country
+allow_multiple_roots = true
+detect_cycles = true
+allow_orphans = false
+max_depth = 20
 
 [Dashboard.GFI.Organization]
 type = Pie
@@ -25,4 +42,3 @@ title = GFI Distribution by Organization
 type = Time
 field = gfi_received_date
 aggregation = month
-title = GFI Received Over Time

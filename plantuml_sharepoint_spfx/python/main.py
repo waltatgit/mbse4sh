@@ -20,6 +20,7 @@ from urllib.parse import quote, urlparse
 
 import requests
 from openpyxl import load_workbook
+from hierarchy import hierarchy_specs, validate_forest
 
 TYPES = {"String": "text", "Text": "text", "Integer": "number", "Real": "number",
          "Boolean": "boolean", "Date": "dateTime", "DateTime": "dateTime",
@@ -27,7 +28,7 @@ TYPES = {"String": "text", "Text": "text", "Integer": "number", "Real": "number"
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 CLASS_START = re.compile(rf"^(class|abstract class|enum)\s+({NAME})\s*\{{?\s*$")
 ATTRIBUTE = re.compile(rf"^([+#~-])?\s*({NAME})\s*:\s*({NAME})(?:\s*=\s*(.*))?$")
-ASSOC = re.compile(rf'^({NAME})\s+"([0-9.*]+)"\s+(<--|-->|--)\s+"([0-9.*]+)"\s+({NAME})$')
+ASSOC = re.compile(rf'^({NAME})\s+"([0-9.*]+)"\s+(<--|-->|--)\s+"([0-9.*]+)"\s+({NAME})(?:\s*:\s*.+)?$')
 
 
 def parse_puml(path):
@@ -94,9 +95,9 @@ def read_config(path):
             if not sep or "." not in left:
                 raise ValueError(f"Invalid configuration line: {line}")
             cls, key = left.strip().split(".", 1)
-            if value.strip().lower() in ("pie", "time", "bar", "column", "kpi", "table"):
+            if value.strip().lower() in ("pie", "time", "bar", "column", "kpi", "table", "hierarchy"):
                 sections.setdefault(f"Dashboard.{cls}.{key}", {})["type"] = value.strip()
-                sections[f"Dashboard.{cls}.{key}"]["field"] = key
+                sections[f"Dashboard.{cls}.{key}"]["parent_field" if value.strip().lower() == "hierarchy" else "field"] = key
             else:
                 sections.setdefault(cls, {})[key] = value.strip()
         cp = configparser.ConfigParser(interpolation=None)
@@ -156,13 +157,13 @@ def validate_rows(model, cls, rows, config):
                     raise ValueError(f"Invalid date {cls}.{a['name']}: {value}") from exc
 
 
-def column_spec(attr, model, list_ids=None):
+def column_spec(attr, model, list_ids=None, id_suffix="_ID"):
     typ = attr["type"]
     spec = {"name": attr["name"], "displayName": attr["name"]}
     if typ in model["classes"]:
         if list_ids is None:
             return {**spec, "lookup": {"target": typ}}
-        return {**spec, "lookup": {"listId": list_ids[typ], "columnName": typ + "_ID"}}
+        return {**spec, "lookup": {"listId": list_ids[typ], "columnName": typ + id_suffix}}
     if typ in model["enums"]:
         spec["choice"] = {"choices": model["enums"][typ], "displayAs": "dropDownMenu"}
     elif typ == "Text":
@@ -287,7 +288,7 @@ def deploy_schema(graph, model, config):
     for cls, attrs in model["classes"].items():
         for a in attrs:
             if a["type"] in model["classes"]:
-                graph.ensure_column(ids[cls], column_spec(a, model, ids))
+                graph.ensure_column(ids[cls], column_spec(a, model, ids, config.get("Defaults", "id_suffix", fallback="_ID")))
     return ids
 
 
@@ -304,6 +305,11 @@ def import_data(graph, model, config, base, ids):
         index[cls] = {str(item["fields"][key]): item for item in existing
                       if item.get("fields", {}).get(key) is not None}
     # Phase 1: create/update scalar fields, preserve existing business identifiers.
+    for spec in hierarchy_specs(model, config):
+        if spec.cls in sources:
+            report = validate_forest(sources[spec.cls], spec)
+            if report['quarantined']:
+                raise ValueError(f"Quarantined hierarchy nodes require manual resolution: {report['quarantined']}")
     for cls, rows in sources.items():
         key = id_field(cls, config)
         for row in rows:
@@ -328,7 +334,12 @@ def import_data(graph, model, config, base, ids):
             for a in model["classes"][cls]:
                 target = a["type"]
                 value = row.get(a["name"])
-                if target not in model["classes"] or value is None:
+                if target not in model["classes"]:
+                    continue
+                if value is None or value == "":
+                    if any(spec.cls == cls and spec.parent_field == a["name"]
+                           for spec in hierarchy_specs(model, config)):
+                        fields[a["name"] + "LookupId"] = None
                     continue
                 referenced = index[target].get(str(value))
                 if not referenced:
@@ -465,6 +476,18 @@ def main(argv=None):
     model = parse_puml(args.model)
     config, base = read_config(args.config)
     result = plan(model, config)
+    specs = hierarchy_specs(model, config)
+    if specs:
+        result["hierarchies"] = {}
+        for spec in specs:
+            if config.has_option(spec.cls, "load_file"):
+                rows = read_rows(resolve_file(base, config.get(spec.cls, "load_file")))
+                validate_rows(model, spec.cls, rows, config)
+                result["hierarchies"][spec.cls] = validate_forest(rows, spec)
+                if result["hierarchies"][spec.cls]["quarantined"]:
+                    raise ValueError(f"Hierarchy {spec.cls} has quarantined nodes")
+            else:
+                raise ValueError(f"Hierarchy {spec.cls} requires load_file for validation")
     if args.command in ("validate", "plan") or args.dry_run:
         print(json.dumps(result, indent=2))
         return 0
@@ -476,6 +499,18 @@ def main(argv=None):
         charts = write_dashboards(model, config, sources, output)
         print(f"Created {len(charts)} offline dashboards in {output / 'dashboard.html'}")
         return 0
+    specs = hierarchy_specs(model, config)
+    preflight = {}
+    for spec in specs:
+        if not config.has_option(spec.cls, "load_file"):
+            raise ValueError(f"Hierarchy {spec.cls} requires load_file for preflight validation")
+        rows = read_rows(resolve_file(base, config.get(spec.cls, "load_file")))
+        validate_rows(model, spec.cls, rows, config)
+        preflight[spec.cls] = validate_forest(rows, spec)
+        if preflight[spec.cls]['quarantined']:
+            raise ValueError(f"Hierarchy {spec.cls} has quarantined nodes: {preflight[spec.cls]['quarantined']}")
+    if preflight:
+        (output / "hierarchy_validation.json").write_text(json.dumps(preflight, indent=2), encoding="utf-8")
     graph = Graph(config.get("SharePoint", "site_url"))
     ids = deploy_schema(graph, model, config)
     sources, index = {}, {}

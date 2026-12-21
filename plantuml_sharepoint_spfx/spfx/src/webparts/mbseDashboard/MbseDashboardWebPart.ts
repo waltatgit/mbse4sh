@@ -8,6 +8,11 @@ interface Chart {
   list: string; type: string; field: string; title: string;
   aggregation?: string; lookupTarget?: string; lookupKey?: string;
   lookupDisplay?: string;
+  parentField?: string; idField?: string; labelField?: string;
+  layout?: string; orientation?: string; expandLevel?: number;
+  allowExpandCollapse?: boolean; showRoot?: boolean; showNodeCount?: boolean;
+  showSearch?: boolean; showTooltip?: boolean; tooltipFields?: string[];
+  allowMultipleRoots?: boolean; allowOrphans?: boolean; maxDepth?: number;
 }
 interface Config { schemaVersion: number; charts: Chart[]; }
 type Row = Record<string, unknown>;
@@ -118,6 +123,127 @@ export default class MbseDashboardWebPart extends BaseClientSideWebPart<IMbseDas
     section.appendChild(svg);
   }
 
+  private async renderHierarchy(chart: Chart, rows: Row[]): Promise<HTMLElement> {
+    const section = this.element('section');
+    section.style.cssText = 'padding:18px;margin:14px 0;border:1px solid #ddd;border-radius:8px;background:white';
+    section.appendChild(this.element('h2', chart.title));
+    const idField = chart.idField || chart.list + '_ID';
+    const parentField = chart.parentField || '';
+    const labelField = chart.labelField || 'Title';
+    const nodes = new Map<string, Row>();
+    const nativeToBusiness = new Map<string, string>();
+    for (const row of rows) {
+      const key = String(row[idField] ?? '').trim();
+      if (!key || nodes.has(key)) throw new Error(`Missing/duplicate hierarchy ID: ${key}`);
+      nodes.set(key, row);
+      nativeToBusiness.set(String(row.Id ?? row.ID), key);
+    }
+    const parents = new Map<string, string | null>();
+    const children = new Map<string, string[]>();
+    nodes.forEach((_row, key) => children.set(key, []));
+    const roots: string[] = [];
+    nodes.forEach((row, key) => {
+      const raw = row[parentField + 'Id'] ?? row[parentField + 'ID'];
+      const parent = raw === null || raw === undefined || raw === 0 || raw === ''
+        ? null : nativeToBusiness.get(String(raw));
+      if (raw && !parent) throw new Error(`Missing parent item ${raw} for ${key}`);
+      if (parent === key) throw new Error(`Self-parent relationship: ${key}`);
+      parents.set(key, parent || null);
+      if (parent) children.get(parent)!.push(key);
+      else roots.push(key);
+    });
+    if (roots.length > 1 && chart.allowMultipleRoots === false) {
+      throw new Error('Multiple roots are not permitted');
+    }
+    const state = new Map<string, number>();
+    const depths = new Map<string, number>();
+    const visit = (key: string, depth: number): void => {
+      if (state.get(key) === 1) throw new Error(`Hierarchy cycle involving ${key}`);
+      if (state.get(key) === 2) return;
+      if (depth > (chart.maxDepth ?? 20)) throw new Error(`Maximum hierarchy depth exceeded at ${key}`);
+      state.set(key, 1); depths.set(key, depth);
+      (children.get(key) || []).forEach(child => visit(child, depth + 1));
+      state.set(key, 2);
+    };
+    roots.forEach(root => visit(root, 0));
+    if (state.size !== nodes.size) throw new Error('Hierarchy contains a cycle or disconnected records');
+    const list = this.element('ul');
+    list.style.cssText = 'list-style:none;padding-left:12px';
+    const allItems = new Map<string, HTMLElement>();
+    const createNode = (key: string): HTMLElement => {
+      const row = nodes.get(key)!;
+      const li = this.element('li');
+      li.style.cssText = 'padding:5px 0 5px 12px;border-left:2px solid #cbd5e1';
+      const label = String(row[labelField] ?? key);
+      const count = (children.get(key) || []).length;
+      const text = label + (chart.showNodeCount === false ? '' : ` (${count})`);
+      const childList = this.element('ul');
+      childList.style.cssText = 'list-style:none;padding-left:16px';
+      if (chart.showTooltip !== false && chart.tooltipFields?.length) {
+        li.title = chart.tooltipFields.map(f => `${f}: ${String(row[f] ?? '')}`).join('\n');
+      }
+      if (count && chart.allowExpandCollapse !== false) {
+        const toggle = this.element('button', text) as HTMLButtonElement;
+        toggle.type = 'button';
+        toggle.style.cssText = 'cursor:pointer;background:#e8f0fc;border:1px solid #94a3b8;border-radius:4px;padding:5px';
+        toggle.setAttribute('aria-expanded', String((depths.get(key) || 0) < (chart.expandLevel ?? 2)));
+        toggle.addEventListener('click', () => {
+          childList.hidden = !childList.hidden;
+          toggle.setAttribute('aria-expanded', String(!childList.hidden));
+        });
+        li.appendChild(toggle);
+        childList.hidden = (depths.get(key) || 0) >= (chart.expandLevel ?? 2);
+      } else {
+        li.appendChild(this.element('span', text));
+      }
+      (children.get(key) || []).forEach(child => childList.appendChild(createNode(child)));
+      li.appendChild(childList);
+      allItems.set(key, li);
+      return li;
+    };
+    roots.sort().forEach(root => {
+      const item = createNode(root);
+      if (chart.showRoot === false) {
+        const nested = item.querySelector('ul');
+        if (nested) {
+          while (nested.firstChild) list.appendChild(nested.firstChild);
+        }
+      } else list.appendChild(item);
+    });
+    if (chart.showSearch !== false) {
+      const input = this.element('input') as HTMLInputElement;
+      input.type = 'search'; input.placeholder = 'Search hierarchy';
+      input.setAttribute('aria-label', 'Search hierarchy');
+      input.style.cssText = 'padding:8px;max-width:100%;margin:10px 0';
+      input.addEventListener('input', () => {
+        const term = input.value.trim().toLocaleLowerCase();
+        const keep = new Set<string>();
+        nodes.forEach((row, key) => {
+          if (!term || String(row[labelField] ?? '').toLocaleLowerCase().includes(term)) {
+            let cursor: string | null = key;
+            while (cursor !== null && !keep.has(cursor)) {
+              keep.add(cursor); cursor = parents.get(cursor) || null;
+            }
+          }
+        });
+        allItems.forEach((li, key) => {
+          li.hidden = !keep.has(key);
+          if (term && keep.has(key)) {
+            const nested = li.querySelector('ul');
+            if (nested) nested.hidden = false;
+          }
+        });
+      });
+      section.appendChild(input);
+    }
+    if (chart.layout === 'Tree') {
+      list.style.borderTop = '2px solid #94a3b8';
+      if (chart.orientation === 'LeftRight') list.style.borderLeft = '3px solid #2166ac';
+    }
+    section.appendChild(list);
+    return section;
+  }
+
   private renderChart(chart: Chart, rows: Row[]): Promise<HTMLElement> {
     return this.labels(chart, rows).then(labels => {
       const section = this.element('section');
@@ -171,11 +297,13 @@ export default class MbseDashboardWebPart extends BaseClientSideWebPart<IMbseDas
       const configUrl = new URL(path, site + '/');
       if (configUrl.origin !== new URL(site).origin) throw new Error('Configuration must be hosted on the same SharePoint origin');
       const config = await this.getJson(configUrl.href) as Config;
-      if (config.schemaVersion !== 1 || !Array.isArray(config.charts)) throw new Error('Unsupported dashboard configuration');
+      if (config.schemaVersion !== 2 || !Array.isArray(config.charts)) throw new Error('Unsupported dashboard configuration');
       const panels: HTMLElement[] = [];
       for (const chart of config.charts) {
         const rows = await this.listRows(chart.list);
-        panels.push(await this.renderChart(chart, rows));
+        panels.push(chart.type.toLowerCase() === 'hierarchy'
+          ? await this.renderHierarchy(chart, rows)
+          : await this.renderChart(chart, rows));
       }
       this.domElement.replaceChildren(...panels);
     } catch (err) {

@@ -3,6 +3,7 @@ class Organization {
  organization_name : String
  organization_type : OrganizationType
  organization_country : String
+ organization_parent_organization : Organization
 }
 enum OrganizationType {
  Government
@@ -14,10 +15,6 @@ class GFI {
  gfi_received_date : Date
  gfi_organization_owner : Organization
 }
-class Project {
- project_name : String
- project_organization : Organization
-}
+Organization "0..1" <-- "0..*" Organization : parent-child
 Organization "1" <-- "0..*" GFI
-Organization "1" <-- "0..*" Project
 @enduml

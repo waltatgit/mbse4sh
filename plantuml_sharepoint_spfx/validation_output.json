@@ -1,0 +1,92 @@
+{
+  "lists": [
+    {
+      "name": "Organization",
+      "key": "Organization_ID",
+      "columns": [
+        {
+          "name": "organization_name",
+          "displayName": "organization_name",
+          "text": {}
+        },
+        {
+          "name": "organization_type",
+          "displayName": "organization_type",
+          "choice": {
+            "choices": [
+              "Government",
+              "Industry",
+              "Academic"
+            ],
+            "displayAs": "dropDownMenu"
+          }
+        },
+        {
+          "name": "organization_country",
+          "displayName": "organization_country",
+          "text": {}
+        },
+        {
+          "name": "organization_parent_organization",
+          "displayName": "organization_parent_organization",
+          "lookup": {
+            "target": "Organization"
+          }
+        }
+      ]
+    },
+    {
+      "name": "GFI",
+      "key": "GFI_ID",
+      "columns": [
+        {
+          "name": "gfi_name",
+          "displayName": "gfi_name",
+          "text": {}
+        },
+        {
+          "name": "gfi_received_date",
+          "displayName": "gfi_received_date",
+          "dateTime": {
+            "format": "dateOnly"
+          }
+        },
+        {
+          "name": "gfi_organization_owner",
+          "displayName": "gfi_organization_owner",
+          "lookup": {
+            "target": "Organization"
+          }
+        }
+      ]
+    }
+  ],
+  "dashboards": [
+    "Dashboard.Organization.Hierarchy",
+    "Dashboard.GFI.Organization",
+    "Dashboard.GFI.Received"
+  ],
+  "hierarchies": {
+    "Organization": {
+      "roots": [
+        "ORG-001"
+      ],
+      "depths": {
+        "ORG-001": 0,
+        "ORG-002": 1,
+        "ORG-005": 1,
+        "ORG-003": 2,
+        "ORG-004": 3
+      },
+      "direct_child_counts": {
+        "ORG-002": 1,
+        "ORG-005": 0,
+        "ORG-003": 1,
+        "ORG-004": 0,
+        "ORG-001": 2
+      },
+      "quarantined": [],
+      "valid_node_count": 5
+    }
+  }
+}

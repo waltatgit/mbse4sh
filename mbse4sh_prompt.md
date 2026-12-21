@@ -1,63 +1,114 @@
-# Prompt: PlantUML-Driven SharePoint Application Generator
+# Implementation Prompt: PlantUML-Driven SharePoint Lists and SPFx Dashboards, Including Hierarchies
 
-## Role and objective
+## Role and deliverable
 
-You are a senior Model-Based Systems Engineering (MBSE) architect, Python engineer, and Microsoft 365 integration specialist. Build a **complete, executable, production-oriented Python application** that transforms PlantUML class diagrams (`.puml`) into Microsoft SharePoint Lists, lookup relationships, document libraries with metadata, and interactive dashboards.
+Act as a senior MBSE architect, Python engineer, Microsoft Graph/SharePoint specialist, and SharePoint Framework (SPFx) developer. Build a **generic, executable model-driven application** that converts a PlantUML class diagram into SharePoint Lists, imports Excel records, uploads documents with model-derived metadata, and creates **live dashboards embedded in SharePoint through SPFx, without Power BI**. Provide a complete source repository, tests, sample files, deployment documentation, and a ZIP. Do not provide only pseudocode or scaffolding. Never hardcode the illustrative `Organization` or `GFI` names.
 
-The PlantUML model is the authoritative information architecture. A `conf.txt` file controls data loading, document mapping, dashboards, authentication, and synchronization. The solution must be generic: **never hardcode class names such as GFI or Organization**.
+The **PlantUML model** defines the information architecture. **`conf.txt`** defines data sources, document associations, dashboard types and display options. **Python** validates and provisions the backend; **SPFx** retrieves current SharePoint data using the signed-in user's access and renders interactive charts. Clearly distinguish locally tested code, tenant-tested code, and incomplete functionality.
 
-Deliver working code, examples, tests, documentation, and a downloadable `plantuml_sharepoint_generator.zip`, not merely architecture or pseudocode.
+## 1. Inputs and example UML model
 
-## 1. Inputs
-
-- `model.puml`: PlantUML class diagram with classes, attributes, primitive types, class-typed attributes, enumerations, associations, multiplicities, inheritance, packages, and supported defaults.
-- `conf.txt`: configuration of SharePoint target, authentication, imports, document uploads, dashboard definitions, and sync policies.
-- Excel workbooks and document directories referenced by the configuration.
-
-### Example PlantUML
+Accept `model.puml`, `conf.txt`, Excel workbooks and optional document directories. Support a documented PlantUML class-diagram subset, with explicit errors for unsupported syntax. The following example must be supported:
 
 ```plantuml
 @startuml
 class Organization {
-  organization_name : String
-  organization_type : OrganizationType
-  organization_country : String
+    organization_name : String
+    organization_type : OrganizationType
+    organization_country : String
+    organization_parent_organization : Organization
 }
 enum OrganizationType {
-  Government
-  Industry
-  Academic
+    Government
+    Industry
+    Academic
 }
 class GFI {
-  gfi_name : String
-  gfi_description : String
-  gfi_received_date : Date
-  gfi_status : String
-  gfi_organization_owner : Organization
+    gfi_name : String
+    gfi_description : String
+    gfi_received_date : Date
+    gfi_organization_owner : Organization
 }
-class Project {
-  project_name : String
-  project_start_date : Date
-  project_organization : Organization
-}
+Organization "0..1" <-- "0..*" Organization : parent-child
 Organization "1" <-- "0..*" GFI
-Organization "1" <-- "0..*" Project
 @enduml
 ```
 
-### Example configuration
+`Organization.organization_parent_organization : Organization` is a **self-referencing class-typed attribute**. It represents a parent link when explicitly configured as a hierarchy. Do **not** infer that all self-references are hierarchical: some may mean predecessor, dependency, or other semantics. An explicit association that duplicates a class-typed attribute must not generate a duplicate lookup column. The parser must reject ambiguous association ownership or require a mapping.
+
+## 2. Transformation rules
+
+1. Create one SharePoint List for each eligible UML class. Map primitive attributes to text, number, Boolean, date/time, and hyperlink columns; enumerations to Choice; class-typed attributes to Lookup columns.
+2. Create a mandatory, unique **business key** `<ClassName>_ID` (for example, `Organization_ID` and `GFI_ID`) separate from SharePoint's native numeric `ID`.
+3. Store a mapping from UML qualified name or optional persistent model identifier to SharePoint list ID, internal column name, and SharePoint item ID. Preserve existing identifiers on reruns.
+4. Resolve Excel foreign keys by business key to native SharePoint item IDs. Create lists, then columns, then base records, then lookup assignments so forward references and recursive references work regardless of Excel row order.
+5. Respect supported optionality and multiplicity; report unsupported UML types or constraints rather than silently coercing them.
+6. Make schema generation idempotent. Default to additive synchronization, preserving existing records and documents. Report renames and potentially destructive changes for explicit review.
+
+### Recursive relationship handling
+
+For `Organization.organization_parent_organization`, create a **single-value Lookup column in the Organization list targeting that same list**. The value is optional for root nodes. The SharePoint lookup stores the native parent item ID; Excel contains the parent's `Organization_ID` business key. An organization may have zero or one parent and zero or more children. Multiple roots are permitted when configured. The application must support arbitrary import order and multiple hierarchy levels.
+
+## 3. Hierarchy semantics and validation
+
+Implement a reusable hierarchy validator independent of `Organization`. A hierarchy is a **directed forest** of records with a maximum of one parent per node. Validate:
+
+- Every nonempty parent key resolves to an existing record (unless an explicit orphan policy permits reporting and quarantining the record).
+- A record cannot reference itself as its parent.
+- There are no directed cycles, including multi-node cycles. Use a linear-time graph traversal or equivalent algorithm; report the exact cycle path.
+- Business IDs are unique; parent values use the same identifier type.
+- Root count follows `allow_multiple_roots`; zero roots in a nonempty forest indicates invalid data.
+- Depth does not exceed optional `max_depth`; document whether roots are depth 0 or 1 and apply consistently.
+- Missing/blank parents are roots, not errors. Missing referenced parents are orphans and must not be silently shown as roots.
+- Do not confuse a SharePoint lookup ID with the model business key.
+
+**Perform hierarchy validation before any live import or mutation.** Prefer an all-record preflight pass, followed by two-phase item creation and parent-lookup assignment. Validate again after import by reading back the resulting SharePoint items. Produce row-level and graph-level error reports. Never delete or reparent nodes silently.
+
+### Example Excel data
+
+`Organization.xlsx`:
+
+| Organization_ID | organization_name | organization_type | organization_parent_organization |
+|---|---|---|---|
+| ORG-001 | NASA | Government | *(blank)* |
+| ORG-002 | Johnson Space Center | Government | ORG-001 |
+| ORG-003 | Engineering Directorate | Government | ORG-002 |
+| ORG-004 | Flight Systems Division | Government | ORG-003 |
+| ORG-005 | Kennedy Space Center | Government | ORG-001 |
+
+`GFI.xlsx`:
+
+| GFI_ID | gfi_name | gfi_received_date | gfi_organization_owner |
+|---|---|---|---|
+| GFI-001 | Technical Report | 2026-01-10 | ORG-003 |
+| GFI-002 | Design Specification | 2026-02-15 | ORG-005 |
+
+## 4. Configuration format
+
+Support modern INI sections and original dotted syntax. The shorthand:
+
+```ini
+Organization.organization_parent_organization=Hierarchy
+GFI.gfi_organization_owner=Pie
+GFI.gfi_received_date=Time
+GFI.load_file=~/GFI.xlsx
+GFI.load_dir=~/input_dir
+```
+
+must normalize to the same internal representation as the expanded configuration. For hierarchy shorthand, infer `parent_field` from the left-hand attribute, `id_field` from `<ClassName>_ID`, and `label_field` from a unique appropriate string name attribute if unambiguous; otherwise require explicit `label_field`.
+
+### Recommended `conf.txt`
 
 ```ini
 [SharePoint]
 site_url = https://tenant.sharepoint.com/sites/MBSE
 auth_method = certificate
-dry_run = true
 
 [Defaults]
 id_suffix = _ID
 id_strategy = uuid
-create_lookup_columns = true
-create_dashboards = true
+sync_mode = additive
+allow_delete = false
 
 [Organization]
 load_file = ~/Organization.xlsx
@@ -69,9 +120,25 @@ load_dir = ~/input_dir
 load_mode = upsert
 document_match_strategy = filename_id
 
-[Project]
-load_file = ~/Project.xlsx
-load_mode = upsert
+[Dashboard.Organization.Hierarchy]
+type = Hierarchy
+title = Organizational Hierarchy
+parent_field = organization_parent_organization
+id_field = Organization_ID
+label_field = organization_name
+layout = Tree
+orientation = TopDown
+expand_level = 2
+allow_expand_collapse = true
+show_root = true
+show_node_count = true
+show_search = true
+show_tooltip = true
+tooltip_fields = organization_name, organization_type, organization_country
+allow_multiple_roots = true
+detect_cycles = true
+allow_orphans = false
+max_depth = 20
 
 [Dashboard.GFI.Organization]
 type = Pie
@@ -83,215 +150,59 @@ type = Time
 field = gfi_received_date
 aggregation = month
 title = GFI Received Over Time
-
-[Dashboard.GFI.Total]
-type = KPI
-metric = count
-title = Total GFI Records
 ```
 
-Also support legacy flat entries:
+**Configuration semantics:**
 
-```text
-GFI.gfi_organization_owner=Pie
-GFI.gfi_received_date=Time
-GFI.load_file=~/GFI.xlsx
-GFI.load_dir=~/input_dir
-```
+| Key | Required? | Meaning |
+|---|---|---|
+| `type=Hierarchy` | Yes | Explicitly treats the recursive relationship as a hierarchy |
+| `parent_field` | Yes | Self-referencing class-typed attribute |
+| `id_field` | Yes, defaultable | Stable business key for node identity |
+| `label_field` | Yes | Readable node label |
+| `layout` | Optional | `Tree` (default), `IndentedTree`; `Sunburst` may be a documented extension |
+| `orientation` | Optional | `TopDown`, `LeftRight` for `Tree` |
+| `expand_level` | Optional | Initially expanded levels; default 2 |
+| `allow_expand_collapse` | Optional | Interactive node toggles; default true |
+| `show_root` | Optional | Show root nodes; default true |
+| `show_node_count` | Optional | Show direct child count; define semantics explicitly |
+| `show_search` | Optional | Search labels; preserve ancestor path to matches |
+| `show_tooltip`, `tooltip_fields` | Optional | Additional model-derived metadata |
+| `allow_multiple_roots` | Optional | Whether more than one root is valid; default true |
+| `detect_cycles` | Required behavior | Must be true for hierarchical imports; cannot disable safety validation |
+| `allow_orphans` | Optional | Default false; if true, report/quarantine orphans rather than inventing parent links |
+| `max_depth` | Optional | Positive maximum hierarchy depth, e.g., 20 |
 
-Both formats must yield equivalent internal configurations.
+Validate that `parent_field` references the **same** UML class and that `id_field`, `label_field`, and `tooltip_fields` exist in the model. Reject invalid combinations or unsupported layout values. Keep validation rules separate from visualization preferences.
 
-## 2. PlantUML parser and intermediate model
+## 5. SPFx dashboards without Power BI
 
-Implement a tokenizer/grammar-based parser for a **documented subset** of PlantUML class-diagram syntax; do not rely solely on brittle regular expressions. Parse classes, attributes, types, enumerations, packages, class references, associations and end multiplicities, and generalizations. Validate duplicates, missing references, ambiguous associations, and unsupported constructs. Do not silently discard schema-relevant syntax.
-
-PlantUML has no standard persistent `xmi:id`. Use qualified element names by default and support explicit stable IDs through a documented annotation convention or external manifest. Persist mappings of model element identifier, qualified name, SharePoint list/column IDs, internal column names, transformation version, and last sync. Treat ambiguous renames as review-required rather than delete-and-recreate.
-
-Normalize class-typed attributes and explicit associations into one relationship model. If they describe the same relationship, generate **one** lookup, not two. If ownership or lookup-column naming cannot be inferred unambiguously, require configuration.
-
-## 3. SharePoint schema generation
-
-- Create one SharePoint List for each eligible concrete UML class.
-- Generate columns for class attributes, preserving names when possible and resolving SharePoint reserved names and collisions.
-- Add a unique, mandatory custom business identifier `<ClassName>_ID` to each list, e.g. `GFI_ID`, `Organization_ID`. Do **not** replace SharePoint's built-in numeric `ID`.
-- Support ID strategies `uuid` (default), `sequential`, and `excel_column`; preserve configured existing IDs across upserts.
-- Keep business IDs mapped to native SharePoint item IDs.
-
-Default type mappings:
-
-| PlantUML type | SharePoint type |
-|---|---|
-| String | Single line of text |
-| Integer, Real, UnlimitedNatural | Number |
-| Boolean | Yes/No |
-| Date | Date |
-| DateTime | Date and Time |
-| Enumeration | Choice |
-| URI | Hyperlink |
-| Text | Multiple lines of text |
-| Class reference | Lookup |
-
-Respect supported requiredness, defaults, descriptions, and multiplicities. Report unsupported types and allow explicit overrides rather than silently coercing them.
-
-### Lookup relationships
-
-For `GFI.gfi_organization_owner : Organization`, create a `GFI` Lookup column targeting the `Organization` list. Resolve the `Organization_ID` business value from Excel to the **internal SharePoint item ID** used by the lookup.
-
-- `0..1`: optional single lookup.
-- `1`: required single lookup.
-- `0..*`: multivalue lookup.
-- `1..*`: multivalue lookup plus application-level minimum-count validation.
-- Many-to-many: optionally use junction lists, configurable per association.
-
-Create lists before lookup columns. Import base records before resolving lookup values. Validate missing targets and never fabricate referenced records without explicit permission.
-
-## 4. Excel imports
-
-`GFI.load_file=~/GFI.xlsx` means the workbook populates the `GFI` list. Use `openpyxl`; validate column names, types, required fields, unique business IDs, dates, enumerations, and references. Support `insert`, `update`, `upsert` (default), and `replace`. Require an explicit destructive-operation flag for `replace`.
-
-Example `GFI.xlsx`:
-
-| GFI_ID | gfi_name | gfi_received_date | gfi_organization_owner |
-|---|---|---|---|
-| GFI-001 | Technical Report | 2026-01-10 | ORG-001 |
-| GFI-002 | Design Specification | 2026-01-15 | ORG-002 |
-
-Example `Organization.xlsx`:
-
-| Organization_ID | organization_name |
-|---|---|
-| ORG-001 | NASA |
-| ORG-002 | ESA |
-
-Imports must be idempotent. Produce row-level validation and import reports, including unresolved foreign keys.
-
-## 5. Document uploads and metadata
-
-`GFI.load_dir=~/input_dir` means upload files from that directory into a configurable SharePoint document library, by default under a folder named `input_dir`. Support PDF, Word, Excel, and other supported file types, preserving filenames.
-
-Document metadata must reflect the associated **GFI UML attributes and the corresponding Excel record**. For example, `GFI-001.pdf` matches `GFI_ID=GFI-001` under `filename_id` strategy, and receives `gfi_name`, `gfi_received_date`, `gfi_organization_owner`, etc. Resolve lookup metadata to native SharePoint item IDs where supported.
-
-Support configurable matching strategies:
-
-- `filename_id`: filename stem matches business ID.
-- `filename_column`: a named Excel column supplies filename.
-- `manifest`: an explicit mapping workbook maps filename to business ID.
-
-Reject or report ambiguous/unmatched documents; never guess metadata. Create folders and library columns as needed; support safe overwrite policy, deduplication, retries, large-file upload sessions, and upload reports. Preserve traceability from PlantUML class to list item to uploaded document.
-
-## 6. Configuration-driven dashboards
-
-Parse chart declarations generically, without class-specific code:
-
-- `GFI.gfi_organization_owner=Pie`: display counts and percentages of GFI records by owning Organization, using readable organization names, not internal lookup IDs.
-- `GFI.gfi_received_date=Time`: display number of GFI records received per period; default monthly, with day/week/month/quarter/year options. Distinguish period count (default) from cumulative count.
-- Support `Pie`, `Bar`, `Column`, `Time`, `KPI`, `Table`, and `StackedBar` through extensible providers.
-
-Validate that the attribute type supports the selected chart. Build an abstraction layer with **at least one fully implemented, SharePoint-compatible dashboard backend**, such as Power BI embedded in SharePoint or a deployable SPFx component. Python orchestrates provisioning; additional frontend/build artifacts are permitted where required.
-
-Verify current platform API capabilities. Do not assume Microsoft Graph can directly create arbitrary SharePoint charts. For Power BI, document workspace, semantic model, refresh, embedding, licensing, and permissions. For SPFx, provide the component and build/deployment steps. Never claim successful dashboard deployment unless it was deployed and access-tested; mocked tests are not live deployment.
-
-## 7. Authentication and APIs
-
-Use Microsoft Entra ID and least privilege. Prefer certificate-based app authentication, managed identity where applicable, and optional interactive delegated authentication for development. No secrets in source code. Support environment variables such as:
-
-```text
-SHAREPOINT_TENANT_ID
-SHAREPOINT_CLIENT_ID
-SHAREPOINT_CERTIFICATE_PATH
-SHAREPOINT_CERTIFICATE_PASSWORD
-```
-
-Use Microsoft Graph where supported and SharePoint REST for operations that require it. Document registration, scopes/application permissions, admin consent, site-level access, limitations, and necessary Power BI permissions. Respect throttling and retry guidance.
-
-## 8. Model-driven synchronization
-
-The PlantUML model remains the schema authority. Detect new, removed, renamed, and modified classes, attributes, enumerations, multiplicities, and relationships. Default to **additive, non-destructive synchronization**:
-
-```ini
-[Sync]
-mode = additive
-allow_delete = false
-allow_type_change = false
-```
-
-Preserve existing data, documents, and business IDs. Require explicit approval for destructive operations or incompatible type changes. Compare persisted stable model identifiers and SharePoint resource identifiers, not just display names.
-
-## 9. Execution phases
-
-1. Validate configuration, paths, and credentials prerequisites.
-2. Parse and validate PlantUML into an intermediate model.
-3. Inspect existing SharePoint resources and create a transformation plan.
-4. Create lists, identifiers, primitive/choice columns, and lookup columns.
-5. Validate and upsert Excel records; resolve lookup references.
-6. Create folders/libraries, upload documents, and populate metadata.
-7. Generate, deploy, and validate configured dashboards.
-8. Produce JSON and Markdown execution reports and a traceability manifest.
-
-Every modifying command must offer `--dry-run` and make no SharePoint changes in that mode. Design operations to be repeatable and recoverable after partial failure.
-
-## 10. Suggested project structure
-
-```text
-plantuml_sharepoint/
-├── main.py
-├── model.puml
-├── conf.txt
-├── pyproject.toml
-├── requirements.txt
-├── README.md
-├── plantuml/
-│   ├── parser.py
-│   ├── tokenizer.py
-│   ├── model.py
-│   ├── validator.py
-│   ├── type_mapper.py
-│   └── relationship_resolver.py
-├── config/
-│   ├── parser.py
-│   └── validator.py
-├── sharepoint/
-│   ├── authentication.py
-│   ├── client.py
-│   ├── list_manager.py
-│   ├── column_manager.py
-│   ├── lookup_manager.py
-│   ├── item_manager.py
-│   ├── document_manager.py
-│   └── schema_sync.py
-├── excel/
-│   ├── reader.py
-│   ├── validator.py
-│   └── importer.py
-├── dashboards/
-│   ├── dashboard_manager.py
-│   ├── chart_definitions.py
-│   └── providers/
-│       ├── base.py
-│       └── powerbi.py
-├── transformation/
-│   ├── engine.py
-│   ├── planner.py
-│   ├── manifest.py
-│   └── validator.py
-├── reporting/
-│   ├── logger.py
-│   └── report_generator.py
-└── tests/
-    ├── test_plantuml_parser.py
-    ├── test_type_mapper.py
-    ├── test_relationships.py
-    ├── test_excel_import.py
-    ├── test_document_upload.py
-    ├── test_dashboards.py
-    └── test_sync.py
-```
-
-Use Python 3.11+, type hints, structured logging, explicit exceptions, and pinned dependencies. Candidate libraries include `lxml` (if needed), `pydantic`, `openpyxl`, `msal`, `requests`, and `pytest`.
-
-## 11. CLI
+Use SharePoint Framework with TypeScript, SPHttpClient, and a browser-based rendering library or accessible native SVG/HTML. The SPFx web part shall read a JSON configuration generated from `conf.txt` and uploaded to SharePoint Site Assets. It must query **live SharePoint Lists**, respect the signed-in user's permissions, handle pagination and throttling, and display actionable errors. Do not claim SPFx can be built or deployed by Python alone; provide the full SPFx source, generator integration, Heft build instructions, and `.sppkg` packaging instructions.
 
 Implement:
+
+- `Hierarchy`: load records, resolve self-lookup IDs, build the forest, render an interactive **Tree** with expand/collapse, search, configurable labels/tooltips, multiple roots, and node counts. Implement `IndentedTree` as an alternate layout. Clearly distinguish root nodes from orphans. Handle empty lists, large hierarchies, and missing permissions gracefully. Avoid infinite recursion and DOM injection; escape user-provided text.
+- `Pie`: counts and percentages of GFI by readable organization name, not lookup ID.
+- `Time`: counts per day/week/month/quarter/year, default monthly; distinguish period counts from cumulative counts.
+- `Bar`, `Column`, `KPI`, and `Table` as generic types. Document unsupported visualization types.
+
+**Hierarchy is not a pie chart** and must not be treated as a simple grouping. Its graph structure and interactive navigation are essential. If an organization has children and grandchildren, the UI must preserve all parent-child levels.
+
+## 6. Excel imports and document uploads
+
+Read workbooks with `openpyxl`; validate headers, data types, required fields, enumerations, business-key uniqueness, and cross-list references. Support `insert`, `update`, `upsert` (default), and guarded `replace` modes. Persist generated IDs or require supplied stable IDs to prevent duplicate reruns. Import in phases to resolve forward and cyclic lookup dependencies, while rejecting cycles for relationships explicitly configured as hierarchical.
+
+For `GFI.load_dir=~/input_dir`, upload files to a configurable SharePoint document library/folder. Match documents to Excel rows by `filename_id`, `filename_column`, or explicit manifest. Apply class-derived scalar and lookup metadata, including correct native lookup IDs. Report unmatched files, duplicates, and failures; support large uploads and safe retries. Do not silently substitute guessed metadata.
+
+## 7. Authentication, security, and synchronization
+
+Use Microsoft Entra ID app authentication for Python with certificate or managed identity where supported, and use SPFx's authenticated SharePoint client context for dashboard reads. No embedded secrets. Document permissions, administrative consent, SharePoint site access, and App Catalog requirements. Use Microsoft Graph v1.0 and SharePoint REST only for supported operations. Respect API throttling.
+
+Maintain a transformation manifest for model-to-SharePoint traceability. Synchronize additively by default; preserve existing records and documents. Require explicit approval for destructive changes. Treat potentially renamed PlantUML elements as ambiguous unless stable identifiers establish continuity. Run hierarchy validation whenever a parent relationship or relevant Excel source changes.
+
+## 8. CLI and execution sequence
+
+Provide the commands:
 
 ```bash
 python main.py validate --model model.puml --config conf.txt
@@ -299,71 +210,31 @@ python main.py plan --model model.puml --config conf.txt
 python main.py generate --model model.puml --config conf.txt
 python main.py import-data --model model.puml --config conf.txt
 python main.py upload-documents --model model.puml --config conf.txt
-python main.py dashboards --model model.puml --config conf.txt
+python main.py export-spfx --model model.puml --config conf.txt
 python main.py deploy --model model.puml --config conf.txt
 python main.py sync --model model.puml --config conf.txt
 ```
 
-All modifying commands accept `--dry-run`.
+All modifying commands must support `--dry-run`. Validate PlantUML, configuration, workbook data, and hierarchy graphs before mutation. Create lists and columns, create scalar records, assign lookup IDs, upload documents and metadata, export dashboard JSON, then build/deploy the SPFx package through the documented toolchain. Report what is and is not automated.
 
-## 12. Reliability and testing
+## 9. Tests and acceptance criteria
 
-Handle malformed PlantUML, unsupported syntax, invalid config, missing files, invalid Excel columns/types, duplicate IDs, unresolved foreign keys, ambiguous file matches, authentication failures, permissions, throttling, network errors, dashboard failures, and partial deployments. Use structured errors, bounded exponential backoff, checkpoints, and safe reruns.
+Provide automated unit tests and mocked integration tests for:
 
-Automated tests must cover:
+1. PlantUML parsing, self-referencing attribute detection, and association deduplication.
+2. Correct creation of a self-lookup on `Organization`, including nullable roots.
+3. Unordered Excel imports and multilevel parent resolution.
+4. Self-parent detection, missing parent detection, duplicate keys, two-node and longer cycles, excessive depth, and multiple-root policy.
+5. Valid hierarchical forest construction, root identification, and child counts.
+6. SPFx tree expand/collapse, search, tooltips, alternate layout, and accessibility.
+7. Pie and time aggregation, including readable lookup labels.
+8. Idempotent imports, safe additive schema updates, and document metadata mapping.
+9. Invalid configuration, missing permissions, throttling, and partial-failure reporting.
 
-- Class/attribute parsing and generated columns.
-- Enumeration-to-choice mapping.
-- Class-typed attributes and explicit associations, including deduplication.
-- Cardinality and mandatory-field validation.
-- Business-ID uniqueness and internal lookup resolution.
-- Excel upsert idempotency and invalid references.
-- Document matching and metadata correctness.
-- Pie count/percentage and time-bucket aggregations.
-- Dashboard configuration validation.
-- Repeated deployment and additive synchronization.
-- Invalid PlantUML and unsupported constructs.
+Demonstrate the `Organization` hierarchy with the sample workbook and show that `ORG-003` is a child of `ORG-002`, which is a child of `ORG-001`, and that `ORG-005` is another child of `ORG-001`. Verify the `GFI` pie and time charts against the example rows. Test with an isolated SharePoint site when credentials are available; otherwise report mocked results as mocked.
 
-Mock external APIs in unit tests; use a dedicated test site for optional integration tests. Never perform destructive integration tests against production.
+## 10. Required deliverables
 
-## 13. Required deliverables
+Deliver a ZIP containing complete Python source, PlantUML parser, hierarchy validator, SharePoint client, Excel/document importers, SPFx web part source, dashboard JSON exporter, sample `model.puml`, `conf.txt`, Excel files, automated tests, traceability manifest/report generation, and a `README.md` explaining Entra ID registration, permissions, SPFx scaffolding/build, App Catalog deployment, and limitations. Do not present a TypeScript overlay as a prebuilt `.sppkg`. Clearly state any feature not implemented or not verified in a real tenant.
 
-1. Complete executable Python source code for every required module, not placeholders.
-2. Valid `model.puml` with Organization, GFI, and Project.
-3. Documented `conf.txt` including modern and legacy syntax.
-4. Example `Organization.xlsx`, `GFI.xlsx`, and `Project.xlsx` with consistent references.
-5. Functional SharePoint provisioning, import, and document-upload implementation.
-6. One implemented dashboard provider with its necessary deployable artifacts.
-7. Automated tests and results.
-8. `README.md` with setup, Entra ID registration, permissions, deployment, and troubleshooting.
-9. JSON and Markdown execution reports.
-10. Traceability matrix linking PlantUML elements, SharePoint resources, Excel sources, document metadata, and dashboards.
-11. Packaged `plantuml_sharepoint_generator.zip` containing all project artifacts.
-
-## 14. Acceptance criteria
-
-- [ ] PlantUML class model parses with documented supported syntax.
-- [ ] Supported classes become SharePoint Lists.
-- [ ] Attributes become correctly typed columns.
-- [ ] Every list has a unique, required `<ClassName>_ID` business key.
-- [ ] Class references become functioning lookup columns without duplication.
-- [ ] Excel data imports and reruns without duplicates.
-- [ ] Foreign keys resolve correctly or yield actionable errors.
-- [ ] Documents upload and receive metadata from explicitly matched Excel rows.
-- [ ] Pie dashboards display correct counts and percentages.
-- [ ] Time dashboards display correct time-bucket counts.
-- [ ] Dashboard deployment and accessibility are verified when live access exists.
-- [ ] Synchronization preserves data by default.
-- [ ] Reports and traceability manifest are produced.
-- [ ] Tests and deployment documentation are included.
-
-## 15. Instructions to the coding LLM
-
-1. Present a concise architecture and explicitly choose supported PlantUML syntax, APIs, authentication, and dashboard backend.
-2. Implement the complete project, including parser, intermediate model, provisioning, imports, uploads, dashboards, synchronization, and CLI.
-3. Generate example inputs and automated tests; run tests and fix failures.
-4. Provide real deployment steps and clearly distinguish mocked results from live SharePoint verification.
-5. Package all deliverables into `plantuml_sharepoint_generator.zip` and provide a download link.
-6. Do not stop after an outline or project skeleton. If live credentials or permissions are unavailable, complete the locally testable implementation and state precisely what remains unverified.
-
-**Final objective:** A reusable, model-driven solution in which changing the PlantUML model changes the SharePoint information architecture, while changing `conf.txt` changes imports, document mapping, and dashboards without changing Python source code.
+**Final objective:** Model-driven SharePoint lists and live SPFx dashboards, including reusable, validated recursive hierarchies, controlled entirely through PlantUML and `conf.txt` rather than hardcoded class-specific code.

@@ -1,0 +1,453 @@
+% Include with \input{model_based_sharepoint_spfx_hierarchy_chapter.tex}
+% Main-document preamble: \usepackage{listings}
+% No external figures required; optional figures belong in images/.
+\chapter{Model-Based Generation of SharePoint Lists and Hierarchical Dashboards}
+\label{chap:model_based_sharepoint_hierarchy}
+
+This chapter describes a model-based approach for generating Microsoft
+SharePoint (SP) information structures and interactive dashboards from
+PlantUML class models. Instead of defining lists, columns, relationships,
+and visualizations manually, system engineers specify the underlying data
+model and a separate configuration file that controls data loading and
+presentation. Python transforms the model into SharePoint resources, while a
+SharePoint Framework (SPFx) web part reads the resulting lists and displays
+live dashboards without Power BI. Particular attention is given to recursive
+relationships, illustrated by an organizational hierarchy in which an
+\texttt{Organization} may reference another \texttt{Organization} as its
+parent. The chapter explains the modeling rules, the benefits of this
+approach, and the steps needed to configure and deploy it.
+
+\section{Model-Based Approach}
+\label{sec:sp_hierarchy_approach}
+
+Model-based engineering uses explicit, structured models as the primary
+specification of an information system. In the proposed approach, UML class
+diagrams written in PlantUML describe the SharePoint information schema.
+Each UML class corresponds to a SharePoint list, its attributes correspond
+to metadata columns, and attributes typed by other UML classes correspond
+to SharePoint Lookup columns. Primitive UML types are mapped to appropriate
+SharePoint field types, while enumerations become choice fields. The
+transformation also introduces a required and unique business identifier
+for each list by appending \texttt{\_ID} to the class name. For example,
+\texttt{Organization} produces \texttt{Organization\_ID}, and
+\texttt{GFI} produces \texttt{GFI\_ID}. These business identifiers are
+separate from the native SharePoint item IDs used internally by Lookup
+columns.
+
+Listing~\ref{lst:sp_hierarchy_plantuml} illustrates the approach with
+\texttt{Organization} and \texttt{GFI}. The class
+\texttt{Organization} describes an organizational entity, including its
+name, type, country, and parent organization. The class \texttt{GFI}
+represents a government-furnished information item, including its name,
+description, received date, and owning organization. The attribute
+\texttt{gfi\_organization\_owner} references \texttt{Organization},
+thereby establishing a relationship between the two generated lists.
+
+\begin{lstlisting}[
+  basicstyle=\ttfamily\small,
+  frame=single,
+  breaklines=true,
+  caption={PlantUML model with a recursive organization relationship.},
+  label={lst:sp_hierarchy_plantuml}
+]
+@startuml
+class Organization {
+    organization_name : String
+    organization_type : OrganizationType
+    organization_country : String
+    organization_parent_organization : Organization
+}
+
+enum OrganizationType {
+    Government
+    Industry
+    Academic
+}
+
+class GFI {
+    gfi_name : String
+    gfi_description : String
+    gfi_received_date : Date
+    gfi_organization_owner : Organization
+}
+
+Organization "0..1" <-- "0..*" Organization : parent-child
+Organization "1" <-- "0..*" GFI
+@enduml
+\end{lstlisting}
+
+\subsection{Recursive Relationships and Organizational Hierarchies}
+\label{subsec:sp_recursive_hierarchies}
+
+The attribute \texttt{organization\_parent\_organization} has type
+\texttt{Organization}, making it a \emph{self-referencing} relationship.
+The transformation therefore creates a Lookup column in the
+\texttt{Organization} SharePoint list that references that same list.
+An organization may have zero or one parent, and a parent organization may
+have any number of children. A record with no parent is a root organization.
+The resulting structure is a forest of rooted trees, allowing multiple
+independent top-level organizations. An explicit UML association may be
+included for readability, but the transformation must not create a second
+Lookup column when it describes the same class-typed attribute.
+
+The hierarchy is stored as ordinary SharePoint records rather than as
+nested SharePoint folders. For example, \texttt{ORG-001} may represent a
+root organization, \texttt{ORG-002} its child, and \texttt{ORG-003} a child
+of \texttt{ORG-002}. In the Excel input, the
+\texttt{organization\_parent\_organization} column contains the
+parent's \texttt{Organization\_ID} business identifier. During import,
+Python first creates the records and then resolves those business identifiers
+to SharePoint's native item IDs for the self-referencing Lookup field. This
+two-phase process permits children to appear before their parents in the
+Excel workbook.
+
+A recursive relationship is not necessarily hierarchical. For example, a
+self-reference might denote a predecessor, peer, or dependency. Therefore,
+the configuration must explicitly declare that
+\texttt{organization\_parent\_organization} represents a hierarchy.
+This distinction prevents the transformation from imposing tree semantics
+on arbitrary recursive associations.
+
+A valid hierarchy requires additional constraints beyond ordinary Lookup
+resolution. Every nonempty parent reference must resolve to an existing
+organization; a record must not identify itself as its parent; and cycles
+such as \texttt{ORG-001} referencing \texttt{ORG-002} while
+\texttt{ORG-002} references \texttt{ORG-001} must be rejected. The
+configuration can also restrict the number of roots and the maximum depth.
+Hierarchy validation should occur before any SharePoint data mutation, with
+an additional consistency check after importing the parent Lookup values.
+
+\subsection{Configuration-Driven Dashboards}
+\label{subsec:sp_hierarchy_dashboards}
+
+The PlantUML model defines \emph{what} information exists, whereas the
+configuration file \texttt{conf.txt} defines \emph{how} that information
+is loaded and visualized. In addition to ordinary pie charts and temporal
+distributions, the configuration supports a \texttt{Hierarchy} dashboard
+type. The concise declaration
+\texttt{Organization.organization\_parent\_organization=Hierarchy}
+identifies the recursive attribute to be visualized. The expanded
+configuration in Listing~\ref{lst:sp_hierarchy_config} permits more precise
+control over identity, labels, layout, navigation, and validation.
+
+\begin{lstlisting}[
+  basicstyle=\ttfamily\small,
+  frame=single,
+  breaklines=true,
+  caption={Configuration of recursive hierarchy and GFI dashboards.},
+  label={lst:sp_hierarchy_config}
+]
+[SharePoint]
+site_url = https://tenant.sharepoint.com/sites/MBSE
+
+[Defaults]
+id_suffix = _ID
+id_strategy = uuid
+
+[Organization]
+load_file = Organization.xlsx
+load_mode = upsert
+
+[GFI]
+load_file = GFI.xlsx
+load_mode = upsert
+
+[Dashboard.Organization.Hierarchy]
+type = Hierarchy
+title = Organizational Hierarchy
+parent_field = organization_parent_organization
+id_field = Organization_ID
+label_field = organization_name
+layout = Tree
+orientation = TopDown
+expand_level = 2
+allow_expand_collapse = true
+show_root = true
+show_node_count = true
+show_search = true
+show_tooltip = true
+tooltip_fields = organization_name, organization_type, organization_country
+allow_multiple_roots = true
+detect_cycles = true
+allow_orphans = false
+max_depth = 20
+
+[Dashboard.GFI.Organization]
+type = Pie
+field = gfi_organization_owner
+title = GFI Distribution by Organization
+
+[Dashboard.GFI.Received]
+type = Time
+field = gfi_received_date
+aggregation = month
+title = GFI Received Over Time
+\end{lstlisting}
+
+The \texttt{parent\_field} identifies the recursive Lookup column;
+\texttt{id\_field} identifies each node through a stable business key;
+and \texttt{label\_field} identifies the text displayed in the node.
+The \texttt{layout} option selects a visual representation such as
+\texttt{Tree} or \texttt{IndentedTree}. The \texttt{orientation} option
+controls the direction of the tree, while \texttt{expand\_level} specifies
+how many levels are initially expanded. The remaining options enable
+expand/collapse, search, root display, child counts, and tooltips. The
+\texttt{allow\_multiple\_roots}, \texttt{allow\_orphans}, and
+\texttt{max\_depth} settings govern structural validation. Cycle detection
+must remain enabled for hierarchies; it is a data-integrity requirement,
+not merely a display preference.
+
+The dashboard declarations are translated by Python into a JSON document
+consumed by the SPFx web part. The web part queries the current SharePoint
+lists through SharePoint REST, constructs the organizational tree from
+Lookup values, and displays interactive nodes. It must preserve the full
+parent-child path, distinguish roots from missing-parent records, and avoid
+infinite traversal when invalid data are encountered. The same dashboard
+component can also display the number and percentage of \texttt{GFI}
+records belonging to each organization and the monthly count of received
+\texttt{GFI} items. In the hierarchy view, an organization node represents
+an entity and its descendants; in the pie chart, the organization is a
+category used for aggregation. These visualizations therefore have distinct
+semantics even though they use related SharePoint data.
+
+\section{Benefits}
+\label{sec:sp_hierarchy_benefits}
+
+\paragraph{Consistency and reduced configuration effort.}
+A model-based transformation applies uniform rules when creating SharePoint
+lists, columns, identifiers, and relationships. Engineers do not need to
+recreate the same information schema manually for every environment.
+For instance, the self-reference in \texttt{Organization} is defined in
+PlantUML and consistently translated into a self-referencing SharePoint
+Lookup. Explicit configuration also prevents a hierarchy from being
+mistaken for an unrelated recursive association.
+
+\paragraph{Traceability and controlled evolution.}
+The PlantUML model provides a reviewable representation of the information
+architecture, while \texttt{conf.txt} documents how the information is
+loaded and presented. This separation makes changes easier to classify.
+Adding an attribute to \texttt{Organization} changes the data schema;
+changing \texttt{layout} from \texttt{Tree} to
+\texttt{IndentedTree} changes only its visualization. Version-controlled
+model and configuration files make such changes auditable. A persistent
+mapping between model elements and SharePoint resources can further support
+traceability, although reliable rename detection requires stable identifiers
+beyond names alone.
+
+\paragraph{Reuse across hierarchical engineering structures.}
+The recursive hierarchy mechanism is not specific to organizations. The same
+transformation and SPFx renderer can be applied to a requirements breakdown,
+a product breakdown structure, a work breakdown structure, or a system
+component decomposition. For example, a \texttt{Requirement} class could
+contain \texttt{requirement\_parent\_requirement} of type
+\texttt{Requirement}; an associated \texttt{Hierarchy} declaration would
+then produce a navigable requirement tree. This generality allows engineers
+to reuse one implementation across multiple MBSE information domains.
+
+\paragraph{Data integrity and dependable navigation.}
+Hierarchical data are particularly vulnerable to inconsistent references,
+missing parents, and circular relationships. Validating the complete parent
+mapping before import identifies these problems earlier than a purely visual
+implementation would. Two-phase loading also permits arbitrary ordering of
+Excel records while preserving correct parent-child relationships. The
+resulting hierarchy is easier to browse, search, and understand than a flat
+list of records containing parent identifiers alone.
+
+\paragraph{Live visualization without Power BI.}
+SPFx runs inside SharePoint and retrieves data using the signed-in user's
+SharePoint permissions. As a result, changes to the underlying lists can
+appear in the organizational tree and other dashboards after the page is
+refreshed. The organization tree can support expansion, collapse, and search,
+while the \texttt{GFI} dashboards provide complementary distribution and
+time-based views. This avoids a Power BI dependency and keeps the presentation
+within the SharePoint environment, although correct permissions, field
+mappings, indexing, and SPFx deployment remain necessary.
+
+\section{Instructions}
+\label{sec:sp_hierarchy_instructions}
+
+The following procedure describes how to apply the approach, starting with
+the PlantUML model and ending with a deployed SPFx dashboard. It assumes a
+SharePoint Online test site, an authorized Microsoft Entra ID application,
+and permission to deploy SPFx solutions through the SharePoint App Catalog.
+The existing Python and SPFx reference implementation requires extension to
+support the new \texttt{Hierarchy} type; the procedure below therefore
+distinguishes required implementation work from operational deployment steps.
+
+\begin{enumerate}
+\item \textbf{Define the PlantUML model.}
+Create \texttt{model.puml} and define the \texttt{Organization} and
+\texttt{GFI} classes as in Listing~\ref{lst:sp_hierarchy_plantuml}.
+Declare \texttt{organization\_parent\_organization} with type
+\texttt{Organization} to represent the recursive parent relationship.
+Use class-typed attributes to make Lookup ownership explicit and ensure
+that any duplicate association notation does not create an additional field.
+
+\item \textbf{Prepare hierarchical Excel records.}
+Create \texttt{Organization.xlsx} with columns
+\texttt{Organization\_ID}, \texttt{organization\_name}, and
+\texttt{organization\_parent\_organization}, together with any other
+modeled attributes. Root records have blank parent values; child records
+contain the business identifier of their parent. Listing~\ref{lst:sp_hierarchy_csv}
+shows an illustrative hierarchy in a compact CSV-style form. Also prepare
+\texttt{GFI.xlsx} using \texttt{GFI\_ID},
+\texttt{gfi\_name}, \texttt{gfi\_received\_date}, and
+\texttt{gfi\_organization\_owner}, with valid organization references.
+
+\begin{lstlisting}[
+  basicstyle=\ttfamily\small,
+  frame=single,
+  breaklines=true,
+  caption={Illustrative organization hierarchy records.},
+  label={lst:sp_hierarchy_csv}
+]
+Organization_ID,organization_name,organization_parent_organization
+ORG-001,NASA,
+ORG-002,Johnson Space Center,ORG-001
+ORG-003,Engineering Directorate,ORG-002
+ORG-004,Flight Systems Division,ORG-003
+ORG-005,Kennedy Space Center,ORG-001
+\end{lstlisting}
+
+\item \textbf{Configure the hierarchy and other dashboards.}
+Create \texttt{conf.txt} as in Listing~\ref{lst:sp_hierarchy_config}.
+Set \texttt{type=Hierarchy},
+\texttt{parent\_field=organization\_parent\_organization},
+\texttt{id\_field=Organization\_ID}, and
+\texttt{label\_field=organization\_name}. Choose the initial tree layout,
+expansion depth, and interactive controls. Keep cycle detection enabled,
+and decide whether multiple roots and orphan references are permitted.
+Retain the \texttt{Pie} and \texttt{Time} declarations for \texttt{GFI}.
+
+\item \textbf{Extend and validate the Python transformation.}
+Add generic self-reference detection, pre-import hierarchy validation,
+cycle detection, depth checking, and two-phase parent Lookup assignment to
+the Python application. Ensure that the parser and configuration validator
+recognize \texttt{Hierarchy} without hardcoding the class name. Run the
+validation and planning commands in Listing~\ref{lst:sp_hierarchy_python}.
+Test invalid self-parent links, missing parents, cycles, duplicate IDs, and
+arbitrarily ordered rows before provisioning any SharePoint resources.
+
+\begin{lstlisting}[
+  basicstyle=\ttfamily\small,
+  frame=single,
+  breaklines=true,
+  caption={Python model validation and SharePoint provisioning.},
+  label={lst:sp_hierarchy_python}
+]
+python -m pip install -r python/requirements.txt
+python python/main.py validate \
+  --model examples/model.puml \
+  --config examples/conf.txt
+python python/main.py plan \
+  --model examples/model.puml \
+  --config examples/conf.txt
+python python/main.py generate \
+  --model examples/model.puml \
+  --config examples/conf.txt
+python python/main.py import-data \
+  --model examples/model.puml \
+  --config examples/conf.txt
+\end{lstlisting}
+
+\item \textbf{Configure authentication and populate SharePoint.}
+Register or select an authorized Microsoft Entra ID application and grant
+only the permissions required by the Python provisioning operations.
+Configure credentials through environment variables such as
+\texttt{SHAREPOINT\_TENANT\_ID},
+\texttt{SHAREPOINT\_CLIENT\_ID}, and the appropriate certificate or
+secret settings. Update the target site URL in \texttt{conf.txt}. Create
+the lists and their columns, import scalar records, and then assign the
+self-referencing parent Lookups. Verify that \texttt{ORG-003} points to
+\texttt{ORG-002} and that \texttt{ORG-002} points to
+\texttt{ORG-001}, regardless of the original Excel row order.
+
+\item \textbf{Export the SPFx dashboard configuration.}
+Extend the dashboard JSON exporter to preserve the hierarchy-specific
+properties, including \texttt{parent\_field}, \texttt{id\_field},
+\texttt{label\_field}, \texttt{layout}, and validation settings. Run the
+exporter shown in Listing~\ref{lst:sp_hierarchy_export} and upload the
+resulting JSON file to the SharePoint site's \texttt{SiteAssets} library.
+The SPFx web part will read this file at runtime.
+
+\begin{lstlisting}[
+  basicstyle=\ttfamily\small,
+  frame=single,
+  breaklines=true,
+  caption={Exporting dashboard definitions for SPFx.},
+  label={lst:sp_hierarchy_export}
+]
+python python/export_spfx_config.py \
+  --model examples/model.puml \
+  --config examples/conf.txt \
+  --output mbse-dashboard-config.json
+\end{lstlisting}
+
+\item \textbf{Implement the SPFx hierarchy renderer.}
+Extend the TypeScript web part to recognize \texttt{Hierarchy}, retrieve
+\texttt{Organization} records through \texttt{SPHttpClient}, resolve the
+parent Lookup IDs, and construct an in-memory forest. Render the selected
+\texttt{Tree} or \texttt{IndentedTree} layout with accessible
+expand/collapse controls, search, node counts, and tooltips. Display
+validation errors for missing parents or cycles rather than silently
+omitting records. Preserve the existing \texttt{Pie} and \texttt{Time}
+visualizations for \texttt{GFI}.
+
+\item \textbf{Build and deploy the SPFx web part.}
+Use a supported Node.js installation and the Microsoft SharePoint generator
+to scaffold a web part named \texttt{MbseDashboard}. Insert the updated
+TypeScript source and manifest into the generated project. Build and package
+the solution using the Heft commands in Listing~\ref{lst:sp_hierarchy_spfx}.
+Upload the resulting \texttt{.sppkg} to the SharePoint App Catalog,
+approve and install the application as required, and add the web part to a
+modern SharePoint page. The SPFx source is not itself a deployable package;
+the build and tenant deployment must be completed separately.
+
+\begin{lstlisting}[
+  basicstyle=\ttfamily\small,
+  frame=single,
+  breaklines=true,
+  caption={Scaffolding and packaging the SPFx dashboard.},
+  label={lst:sp_hierarchy_spfx}
+]
+npm install -g yo @microsoft/generator-sharepoint@1.24.1
+mkdir mbse-dashboard-spfx
+cd mbse-dashboard-spfx
+yo @microsoft/sharepoint
+npm install
+npx heft build --production
+npx heft package-solution --production
+\end{lstlisting}
+
+\item \textbf{Verify the organizational hierarchy.}
+Confirm that \texttt{ORG-001} is a root, that \texttt{ORG-002} and
+\texttt{ORG-005} are its children, and that \texttt{ORG-003} is a child
+of \texttt{ORG-002}. Expand and collapse branches, search for a nested
+organization, and verify that configured metadata appear in tooltips.
+Confirm that the pie chart groups \texttt{GFI} items by readable
+organization names and that the time chart groups their received dates by
+month. Update a test record, refresh the SharePoint page, and verify that
+the dashboard reflects the change.
+
+\item \textbf{Maintain the model and configuration.}
+When the information schema changes, update \texttt{model.puml}, validate
+the model, and review the proposed SharePoint changes before synchronization.
+When only display preferences change, update \texttt{conf.txt}, regenerate
+the dashboard JSON, and replace it in \texttt{SiteAssets}. If a new
+visualization capability is introduced, rebuild and redeploy the SPFx web
+part as necessary. Keep the model, configuration, Python transformation,
+and SPFx source under version control, and preserve the mapping between UML
+elements and SharePoint resources.
+\end{enumerate}
+
+\noindent\textbf{Implementation status and limitations.}
+The SPFx reference version described in this chapter already provides
+model-driven list provisioning and configuration-driven chart generation,
+but the new hierarchical behavior is a proposed extension rather than a
+verified capability of that code. The hierarchy validator, recursive
+Lookup import checks, extended JSON exporter, and interactive tree renderer
+must be implemented and tested before the instructions can be executed
+end-to-end. The existing Python implementation also has limited PlantUML
+coverage, incomplete document Lookup metadata support, and no comprehensive
+schema-diff synchronization. The final deployment should be validated in an
+isolated SharePoint tenant before handling operational engineering records.
