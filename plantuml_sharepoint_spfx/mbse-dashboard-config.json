@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "charts": [
+    {
+      "list": "GFI",
+      "type": "pie",
+      "field": "gfi_organization_owner",
+      "title": "GFI Distribution by Organization",
+      "aggregation": "month",
+      "lookupTarget": "Organization",
+      "lookupKey": "Organization_ID",
+      "lookupDisplay": "organization_name"
+    },
+    {
+      "list": "GFI",
+      "type": "time",
+      "field": "gfi_received_date",
+      "title": "GFI Received Over Time",
+      "aggregation": "month",
+      "lookupTarget": null,
+      "lookupKey": null,
+      "lookupDisplay": null
+    }
+  ]
+}

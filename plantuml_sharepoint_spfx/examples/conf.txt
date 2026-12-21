@@ -1,0 +1,28 @@
+[SharePoint]
+site_url = https://tenant.sharepoint.com/sites/MBSE
+
+[Defaults]
+id_suffix = _ID
+id_strategy = uuid
+
+[Organization]
+load_file = Organization.xlsx
+
+[GFI]
+load_file = GFI.xlsx
+load_dir = input_dir
+document_match_strategy = filename_id
+
+[Project]
+load_file = Project.xlsx
+
+[Dashboard.GFI.Organization]
+type = Pie
+field = gfi_organization_owner
+title = GFI Distribution by Organization
+
+[Dashboard.GFI.Received]
+type = Time
+field = gfi_received_date
+aggregation = month
+title = GFI Received Over Time

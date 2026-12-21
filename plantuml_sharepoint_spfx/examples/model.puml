@@ -1,0 +1,23 @@
+@startuml
+class Organization {
+ organization_name : String
+ organization_type : OrganizationType
+ organization_country : String
+}
+enum OrganizationType {
+ Government
+ Industry
+ Academic
+}
+class GFI {
+ gfi_name : String
+ gfi_received_date : Date
+ gfi_organization_owner : Organization
+}
+class Project {
+ project_name : String
+ project_organization : Organization
+}
+Organization "1" <-- "0..*" GFI
+Organization "1" <-- "0..*" Project
+@enduml

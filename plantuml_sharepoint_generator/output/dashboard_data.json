@@ -1,0 +1,26 @@
+[
+  {
+    "type": "pie",
+    "title": "GFI Distribution by Organization",
+    "labels": [
+      "ORG-001",
+      "ORG-002"
+    ],
+    "counts": [
+      2,
+      1
+    ]
+  },
+  {
+    "type": "time",
+    "title": "GFI Received Over Time",
+    "labels": [
+      "2026-01",
+      "2026-02"
+    ],
+    "counts": [
+      2,
+      1
+    ]
+  }
+]

@@ -1,0 +1,79 @@
+{
+  "lists": [
+    {
+      "name": "Organization",
+      "key": "Organization_ID",
+      "columns": [
+        {
+          "name": "organization_name",
+          "displayName": "organization_name",
+          "text": {}
+        },
+        {
+          "name": "organization_type",
+          "displayName": "organization_type",
+          "choice": {
+            "choices": [
+              "Government",
+              "Industry",
+              "Academic"
+            ],
+            "displayAs": "dropDownMenu"
+          }
+        },
+        {
+          "name": "organization_country",
+          "displayName": "organization_country",
+          "text": {}
+        }
+      ]
+    },
+    {
+      "name": "GFI",
+      "key": "GFI_ID",
+      "columns": [
+        {
+          "name": "gfi_name",
+          "displayName": "gfi_name",
+          "text": {}
+        },
+        {
+          "name": "gfi_received_date",
+          "displayName": "gfi_received_date",
+          "dateTime": {
+            "format": "dateOnly"
+          }
+        },
+        {
+          "name": "gfi_organization_owner",
+          "displayName": "gfi_organization_owner",
+          "lookup": {
+            "target": "Organization"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Project",
+      "key": "Project_ID",
+      "columns": [
+        {
+          "name": "project_name",
+          "displayName": "project_name",
+          "text": {}
+        },
+        {
+          "name": "project_organization",
+          "displayName": "project_organization",
+          "lookup": {
+            "target": "Organization"
+          }
+        }
+      ]
+    }
+  ],
+  "dashboards": [
+    "Dashboard.GFI.Organization",
+    "Dashboard.GFI.Received"
+  ]
+}
